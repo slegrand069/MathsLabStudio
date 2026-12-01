@@ -42,7 +42,7 @@ fun MathsLabApp(viewModel: AppNavigationViewModel = remember { AppNavigationView
             onLife = { viewModel.onAction(AppNavigationAction.OpenLife) },
             onSettings = { viewModel.onAction(AppNavigationAction.OpenSettings) },
         )
-        AppDestination.Life -> PlaceholderScreen("Jeu de la vie") {
+        AppDestination.Life -> LifeScreen {
             viewModel.onAction(AppNavigationAction.Back)
         }
         AppDestination.Settings -> PlaceholderScreen("Paramètres") {

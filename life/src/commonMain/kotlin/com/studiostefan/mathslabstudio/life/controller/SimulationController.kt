@@ -1,0 +1,113 @@
+package com.studiostefan.mathslabstudio.life.controller
+
+import com.studiostefan.mathslabstudio.life.demo.DemoCatalog
+import com.studiostefan.mathslabstudio.life.demo.DemoPattern
+import com.studiostefan.mathslabstudio.life.engine.LifeEngine
+import com.studiostefan.mathslabstudio.life.engine.OptimizedLifeEngine
+import com.studiostefan.mathslabstudio.life.engine.SimulationLimits
+import com.studiostefan.mathslabstudio.life.model.LifeRule
+import com.studiostefan.mathslabstudio.life.model.LiveCells
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Immutable screen-facing state; only the controller actor can publish it. */
+data class SimulationState(
+    val initial: LiveCells,
+    val cells: LiveCells = initial,
+    val generation: Long = 0,
+    val isRunning: Boolean = false,
+    val speed: Int = 10,
+    val limit: Int = SimulationLimits.DEFAULT_MAX_POPULATION,
+    val warning: Boolean = false,
+    val error: String? = null,
+    val stoppedBy: StopReason? = null,
+)
+enum class StopReason { Extinction, FixedPoint }
+
+/** Serial command actor; synchronous generation work executes on the injected worker dispatcher. */
+class SimulationController(
+    initial: LiveCells = DemoCatalog.create(DemoCatalog.default),
+    private val engine: LifeEngine = OptimizedLifeEngine(initial),
+    private val scope: CoroutineScope,
+    private val worker: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default,
+) {
+    private sealed interface Command {
+        data class Load(val cells: LiveCells) : Command
+        data object Play : Command
+        data object Pause : Command
+        data object Step : Command
+        data object Reset : Command
+        data class Speed(val value: Int) : Command
+        data class Limit(val value: Int) : Command
+    }
+    private val commands = Channel<Command>(Channel.UNLIMITED)
+    private val mutable = MutableStateFlow(SimulationState(initial))
+    val state: StateFlow<SimulationState> = mutable.asStateFlow()
+    private val actor: Job
+
+    init {
+        require(initial.size <= mutable.value.limit)
+        actor = scope.launch {
+            var running = false
+            for (command in commands) {
+                when (command) {
+                    Command.Play -> { if (!mutable.value.cells.isEmpty) { running = true; mutable.value = mutable.value.copy(isRunning = true, error = null) } }
+                    Command.Pause -> { running = false; mutable.value = mutable.value.copy(isRunning = false) }
+                    Command.Step -> if (!running) advance()
+                    Command.Reset -> { running = false; engine.reset(mutable.value.initial); mutable.value = mutable.value.copy(cells = mutable.value.initial, generation = 0, isRunning = false, warning = false, error = null, stoppedBy = null) }
+                    is Command.Speed -> mutable.value = mutable.value.copy(speed = command.value)
+                    is Command.Limit -> if (command.value >= mutable.value.cells.size) mutable.value = mutable.value.copy(limit = command.value, warning = mutable.value.cells.size * 100 >= command.value * SimulationLimits.WARNING_PERCENT, error = null) else mutable.value = mutable.value.copy(error = "La limite doit couvrir la population actuelle")
+                    is Command.Load -> { running = false; engine.reset(command.cells); mutable.value = SimulationState(command.cells, limit = mutable.value.limit, speed = mutable.value.speed) }
+                }
+                while (running) {
+                    val stateNow = mutable.value
+                    val commandDue = kotlinx.coroutines.withTimeoutOrNull((1000L / stateNow.speed).coerceAtLeast(1L)) { commands.receive() }
+                    if (commandDue != null) {
+                        when (commandDue) {
+                            Command.Pause -> { running = false; mutable.value = mutable.value.copy(isRunning = false) }
+                            Command.Play -> Unit
+                            Command.Step -> Unit
+                            Command.Reset -> { running = false; engine.reset(mutable.value.initial); mutable.value = mutable.value.copy(cells = mutable.value.initial, generation = 0, isRunning = false, warning = false, error = null, stoppedBy = null) }
+                            is Command.Speed -> mutable.value = mutable.value.copy(speed = commandDue.value)
+                            is Command.Limit -> if (commandDue.value >= mutable.value.cells.size) mutable.value = mutable.value.copy(limit = commandDue.value, warning = mutable.value.cells.size * 100 >= commandDue.value * SimulationLimits.WARNING_PERCENT, error = null) else mutable.value = mutable.value.copy(error = "La limite doit couvrir la population actuelle")
+                            is Command.Load -> { running = false; engine.reset(commandDue.cells); mutable.value = SimulationState(commandDue.cells, limit = mutable.value.limit, speed = mutable.value.speed) }
+                        }
+                    } else if (running) advance().also { if (!mutable.value.isRunning) running = false }
+                }
+            }
+        }
+    }
+
+    suspend fun load(pattern: DemoPattern) = send(Command.Load(withContext(worker) { DemoCatalog.create(pattern) }))
+    suspend fun play() = send(Command.Play)
+    suspend fun pause() = send(Command.Pause)
+    suspend fun step() = send(Command.Step)
+    suspend fun reset() = send(Command.Reset)
+    suspend fun setSpeed(value: Int) { require(value in 1..60); send(Command.Speed(value)) }
+    suspend fun setLimit(value: Int) { require(value in SimulationLimits.MIN_POPULATION_LIMIT..SimulationLimits.MAX_POPULATION_LIMIT); send(Command.Limit(value)) }
+    fun close() { commands.close(); actor.cancel() }
+    private suspend fun send(command: Command) { commands.send(command) }
+
+    private suspend fun advance() = withContext(worker) {
+        val before = mutable.value
+        if (before.generation == Long.MAX_VALUE) {
+            mutable.value = before.copy(isRunning = false, error = "Le compteur de générations a atteint sa limite numérique")
+            return@withContext
+        }
+        try {
+            val next = engine.nextGeneration(LifeRule.Conway, SimulationLimits(before.limit))
+            val reason = when { next.isEmpty -> StopReason.Extinction; next == before.cells -> StopReason.FixedPoint; else -> null }
+            mutable.value = before.copy(cells = next, generation = before.generation + 1, isRunning = reason == null && before.isRunning, warning = next.size * 100 >= before.limit * SimulationLimits.WARNING_PERCENT, error = null, stoppedBy = reason)
+        } catch (failure: Exception) {
+            mutable.value = before.copy(isRunning = false, error = failure.message ?: "Calcul impossible")
+        }
+    }
+}
