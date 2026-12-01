@@ -19,6 +19,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.studiostefan.mathslabstudio.core.favorites.FavoriteRepository
+import com.studiostefan.mathslabstudio.core.preferences.PreferencesRepository
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -35,14 +37,18 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
-fun MathsLabApp(viewModel: AppNavigationViewModel = remember { AppNavigationViewModel() }) {
+fun MathsLabApp(
+    viewModel: AppNavigationViewModel = remember { AppNavigationViewModel() },
+    favorites: FavoriteRepository,
+    preferences: PreferencesRepository<LifePreferences>,
+) {
     val state by viewModel.state.collectAsState()
     when (state.currentDestination) {
         AppDestination.Home -> HomeScreen(
             onLife = { viewModel.onAction(AppNavigationAction.OpenLife) },
             onSettings = { viewModel.onAction(AppNavigationAction.OpenSettings) },
         )
-        AppDestination.Life -> LifeScreen {
+        AppDestination.Life -> LifeScreen(favorites, preferences) {
             viewModel.onAction(AppNavigationAction.Back)
         }
         AppDestination.Settings -> PlaceholderScreen("Paramètres") {

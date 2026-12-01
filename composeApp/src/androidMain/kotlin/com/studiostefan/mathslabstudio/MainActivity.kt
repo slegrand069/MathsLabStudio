@@ -13,6 +13,11 @@ import com.studiostefan.mathslabstudio.ui.AppNavigationAction
 import com.studiostefan.mathslabstudio.ui.AppNavigationViewModel
 import com.studiostefan.mathslabstudio.ui.MathsLabApp
 import com.studiostefan.mathslabstudio.ui.theme.MathsLabTheme
+import com.studiostefan.mathslabstudio.storage.JsonBinaryFavoriteRepository
+import com.studiostefan.mathslabstudio.storage.JsonFilePreferenceStore
+import com.studiostefan.mathslabstudio.core.preferences.PreferencesRepository
+import com.studiostefan.mathslabstudio.core.preferences.VersionedPreferencesCodec
+import com.studiostefan.mathslabstudio.ui.LifePreferences
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -23,12 +28,17 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val viewModel = remember { AppNavigationViewModel() }
+            val preferenceStore = remember { JsonFilePreferenceStore(this@MainActivity) }
+            val preferences = remember {
+                PreferencesRepository(preferenceStore, VersionedPreferencesCodec(1), LifePreferences.serializer(), LifePreferences.serializer(), LifePreferences())
+            }
+            val favorites = remember { JsonBinaryFavoriteRepository(this@MainActivity) }
             val state by viewModel.state.collectAsState()
             BackHandler(enabled = state.canNavigateBack) {
                 viewModel.onAction(AppNavigationAction.Back)
             }
             MathsLabTheme {
-                MathsLabApp(viewModel)
+                MathsLabApp(viewModel, favorites, preferences)
             }
         }
     }

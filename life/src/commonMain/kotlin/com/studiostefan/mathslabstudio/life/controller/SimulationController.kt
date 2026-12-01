@@ -2,6 +2,7 @@ package com.studiostefan.mathslabstudio.life.controller
 
 import com.studiostefan.mathslabstudio.life.demo.DemoCatalog
 import com.studiostefan.mathslabstudio.life.demo.DemoPattern
+import com.studiostefan.mathslabstudio.life.demo.RandomPopulationParameters
 import com.studiostefan.mathslabstudio.life.engine.LifeEngine
 import com.studiostefan.mathslabstudio.life.engine.OptimizedLifeEngine
 import com.studiostefan.mathslabstudio.life.engine.SimulationLimits
@@ -13,6 +14,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -29,8 +32,12 @@ data class SimulationState(
     val warning: Boolean = false,
     val error: String? = null,
     val stoppedBy: StopReason? = null,
+    val editedSinceInitial: Boolean = false,
+    val interventionRevision: Long = 0,
+    val randomPopulation: RandomPopulationParameters? = null,
 )
 enum class StopReason { Extinction, FixedPoint }
+data class ManualIntervention(val generation: Long, val revision: Long)
 
 /** Serial command actor; synchronous generation work executes on the injected worker dispatcher. */
 class SimulationController(
@@ -41,6 +48,8 @@ class SimulationController(
 ) {
     private sealed interface Command {
         data class Load(val cells: LiveCells) : Command
+        data class NewExperience(val cells: LiveCells, val random: RandomPopulationParameters?) : Command
+        data class Intervene(val cells: LiveCells) : Command
         data object Play : Command
         data object Pause : Command
         data object Step : Command
@@ -51,6 +60,8 @@ class SimulationController(
     private val commands = Channel<Command>(Channel.UNLIMITED)
     private val mutable = MutableStateFlow(SimulationState(initial))
     val state: StateFlow<SimulationState> = mutable.asStateFlow()
+    private val interventionEventsFlow = MutableSharedFlow<ManualIntervention>(extraBufferCapacity = 16)
+    val interventionEvents: SharedFlow<ManualIntervention> = interventionEventsFlow
     private val actor: Job
 
     init {
@@ -62,10 +73,12 @@ class SimulationController(
                     Command.Play -> { if (!mutable.value.cells.isEmpty) { running = true; mutable.value = mutable.value.copy(isRunning = true, error = null) } }
                     Command.Pause -> { running = false; mutable.value = mutable.value.copy(isRunning = false) }
                     Command.Step -> if (!running) advance()
-                    Command.Reset -> { running = false; engine.reset(mutable.value.initial); mutable.value = mutable.value.copy(cells = mutable.value.initial, generation = 0, isRunning = false, warning = false, error = null, stoppedBy = null) }
+                    Command.Reset -> { running = false; engine.reset(mutable.value.initial); mutable.value = mutable.value.copy(cells = mutable.value.initial, generation = 0, isRunning = false, warning = false, error = null, stoppedBy = null, editedSinceInitial = false, interventionRevision = 0) }
                     is Command.Speed -> mutable.value = mutable.value.copy(speed = command.value)
                     is Command.Limit -> if (command.value >= mutable.value.cells.size) mutable.value = mutable.value.copy(limit = command.value, warning = mutable.value.cells.size * 100 >= command.value * SimulationLimits.WARNING_PERCENT, error = null) else mutable.value = mutable.value.copy(error = "La limite doit couvrir la population actuelle")
                     is Command.Load -> { running = false; engine.reset(command.cells); mutable.value = SimulationState(command.cells, limit = mutable.value.limit, speed = mutable.value.speed) }
+                    is Command.NewExperience -> { running = false; engine.reset(command.cells); mutable.value = SimulationState(command.cells, limit = mutable.value.limit, speed = mutable.value.speed, randomPopulation = command.random) }
+                    is Command.Intervene -> applyIntervention(command.cells, running)
                 }
                 while (running) {
                     val stateNow = mutable.value
@@ -75,10 +88,12 @@ class SimulationController(
                             Command.Pause -> { running = false; mutable.value = mutable.value.copy(isRunning = false) }
                             Command.Play -> Unit
                             Command.Step -> Unit
-                            Command.Reset -> { running = false; engine.reset(mutable.value.initial); mutable.value = mutable.value.copy(cells = mutable.value.initial, generation = 0, isRunning = false, warning = false, error = null, stoppedBy = null) }
+                            Command.Reset -> { running = false; engine.reset(mutable.value.initial); mutable.value = mutable.value.copy(cells = mutable.value.initial, generation = 0, isRunning = false, warning = false, error = null, stoppedBy = null, editedSinceInitial = false, interventionRevision = 0) }
                             is Command.Speed -> mutable.value = mutable.value.copy(speed = commandDue.value)
                             is Command.Limit -> if (commandDue.value >= mutable.value.cells.size) mutable.value = mutable.value.copy(limit = commandDue.value, warning = mutable.value.cells.size * 100 >= commandDue.value * SimulationLimits.WARNING_PERCENT, error = null) else mutable.value = mutable.value.copy(error = "La limite doit couvrir la population actuelle")
                             is Command.Load -> { running = false; engine.reset(commandDue.cells); mutable.value = SimulationState(commandDue.cells, limit = mutable.value.limit, speed = mutable.value.speed) }
+                            is Command.NewExperience -> { running = false; engine.reset(commandDue.cells); mutable.value = SimulationState(commandDue.cells, limit = mutable.value.limit, speed = mutable.value.speed, randomPopulation = commandDue.random) }
+                            is Command.Intervene -> applyIntervention(commandDue.cells, true)
                         }
                     } else if (running) advance().also { if (!mutable.value.isRunning) running = false }
                 }
@@ -87,14 +102,40 @@ class SimulationController(
     }
 
     suspend fun load(pattern: DemoPattern) = send(Command.Load(withContext(worker) { DemoCatalog.create(pattern) }))
+    suspend fun newExperience(cells: LiveCells, random: RandomPopulationParameters? = null) {
+        require(cells.size <= mutable.value.limit) { "La population dépasse la limite sélectionnée" }
+        send(Command.NewExperience(cells, random))
+    }
+    suspend fun intervene(cells: LiveCells) {
+        require(cells.size <= mutable.value.limit) { "La population dépasse la limite sélectionnée" }
+        send(Command.Intervene(cells))
+    }
     suspend fun play() = send(Command.Play)
     suspend fun pause() = send(Command.Pause)
     suspend fun step() = send(Command.Step)
     suspend fun reset() = send(Command.Reset)
     suspend fun setSpeed(value: Int) { require(value in 1..60); send(Command.Speed(value)) }
     suspend fun setLimit(value: Int) { require(value in SimulationLimits.MIN_POPULATION_LIMIT..SimulationLimits.MAX_POPULATION_LIMIT); send(Command.Limit(value)) }
-    fun close() { commands.close(); actor.cancel() }
+    /** Cancels the receiver as well as the actor; closing the channel can surface as an uncaught receive failure. */
+    fun close() {
+        actor.cancel()
+        commands.cancel()
+    }
     private suspend fun send(command: Command) { commands.send(command) }
+
+    private suspend fun applyIntervention(cells: LiveCells, running: Boolean) {
+        val before = mutable.value
+        if (running) { mutable.value = before.copy(error = "Mettez la simulation en pause pour modifier les cellules"); return }
+        if (cells == before.cells) return
+        val revision = before.interventionRevision + 1
+        engine.reset(cells)
+        mutable.value = if (before.generation == 0L) {
+            before.copy(initial = cells, cells = cells, editedSinceInitial = false, interventionRevision = revision, error = null, warning = cells.size * 100 >= before.limit * SimulationLimits.WARNING_PERCENT)
+        } else {
+            before.copy(cells = cells, editedSinceInitial = true, interventionRevision = revision, error = null, warning = cells.size * 100 >= before.limit * SimulationLimits.WARNING_PERCENT)
+        }
+        interventionEventsFlow.emit(ManualIntervention(before.generation, revision))
+    }
 
     private suspend fun advance() = withContext(worker) {
         val before = mutable.value
