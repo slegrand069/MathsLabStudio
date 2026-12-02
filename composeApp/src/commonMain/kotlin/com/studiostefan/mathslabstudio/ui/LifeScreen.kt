@@ -5,7 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -13,6 +15,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.material.icons.outlined.Square
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -45,6 +49,7 @@ import com.studiostefan.mathslabstudio.life.camera.Viewport
 import com.studiostefan.mathslabstudio.life.controller.SimulationController
 import com.studiostefan.mathslabstudio.life.demo.RandomPopulationParameters
 import com.studiostefan.mathslabstudio.life.edit.EditTool
+import com.studiostefan.mathslabstudio.life.edit.EditPanelState
 import com.studiostefan.mathslabstudio.life.edit.UniverseEditor
 import com.studiostefan.mathslabstudio.life.engine.SimulationLimits
 import com.studiostefan.mathslabstudio.life.model.CellCoordinate
@@ -61,7 +66,6 @@ private val Overlay = Color.Black.copy(alpha = .4f)
 private val ControlSurface = Color(0xFF4A514E).copy(alpha = .4f)
 private val ControlShape = RoundedCornerShape(13.dp)
 
-private enum class InteractionMode { Navigation, Edition }
 private data class ShapePreview(val start: CellCoordinate, val end: CellCoordinate, val tool: EditTool)
 private enum class FavoriteSort { Name, Recent, Population }
 
@@ -79,16 +83,15 @@ fun LifeScreen(
     val prefs by viewModel.preferences.collectAsState()
     val favoriteItems by viewModel.favorites.collectAsState()
     var viewport by remember { mutableStateOf(Viewport(1.0, 1.0)) }
-    var mode by remember { mutableStateOf(InteractionMode.Navigation) }
-    var toolsExpanded by remember { mutableStateOf(false) }
-    var selectedTool by remember { mutableStateOf(EditTool.Toggle) }
+    var panelState by remember { mutableStateOf(EditPanelState()) }
+    val selectedTool = panelState.selectedTool
     var pencilRadius by remember(prefs.pencilRadius) { mutableIntStateOf(prefs.pencilRadius.coerceIn(1, 64)) }
     var eraserRadius by remember(prefs.eraserRadius) { mutableIntStateOf(prefs.eraserRadius.coerceIn(1, 64)) }
     var preview by remember { mutableStateOf<ShapePreview?>(null) }
     var previewCells by remember { mutableStateOf(LiveCells.Empty) }
+    var draftCells by remember { mutableStateOf<LiveCells?>(null) }
     var gestureError by remember { mutableStateOf<String?>(null) }
     var speedExpanded by remember { mutableStateOf(false) }
-    var showNewMenu by remember { mutableStateOf(false) }
     var showRandomDialog by remember { mutableStateOf(false) }
     var showFavoriteEditor by remember { mutableStateOf(false) }
     var editingFavorite by remember { mutableStateOf<FavoriteMetadata?>(null) }
@@ -111,34 +114,37 @@ fun LifeScreen(
     val strokeRadius = if (selectedTool == EditTool.Eraser) eraserRadius else pencilRadius
     val currentCamera by rememberUpdatedState(camera)
     val currentState by rememberUpdatedState(state)
-    val currentMode by rememberUpdatedState(mode)
+    val currentPanelState by rememberUpdatedState(panelState)
     val currentTool by rememberUpdatedState(selectedTool)
     val currentRadius by rememberUpdatedState(strokeRadius)
     val currentViewport by rememberUpdatedState(viewport)
 
+    LaunchedEffect(panelState, state.isRunning) {
+        if (!panelState.expanded || selectedTool == null || state.isRunning) { draftCells = null; preview = null; previewCells = LiveCells.Empty }
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Canvas(
-            Modifier.fillMaxSize().pointerInput(mode, state.isRunning, selectedTool, strokeRadius, camera.pixelsPerCell >= 8.0) {
+            Modifier.fillMaxSize().pointerInput(panelState, state.isRunning, selectedTool, strokeRadius, camera.pixelsPerCell >= 8.0) {
                 awaitEachGesture {
                     val first = awaitFirstDown(requireUnconsumed = false)
                     val view = Viewport(size.width.toDouble(), size.height.toDouble())
                     viewport = view
                     var lastPosition = first.position
                     var lastCell = screenToCell(first.position, currentCamera, view)
-                    var strokeCells = currentState.cells
-                    val editingEnabled = currentMode == InteractionMode.Edition && !currentState.isRunning && currentCamera.pixelsPerCell >= 8.0
-                    var wasDrawing = false
+                    val originalCells = currentState.cells
+                    var strokeCells = originalCells
+                    val editingEnabled = currentPanelState.usesToolWhilePaused(currentState.isRunning, currentCamera.pixelsPerCell)
                     var shapeStarted: CellCoordinate? = null
                     var interruptedByPinch = false
-                    var navigatingWithTouch = currentMode == InteractionMode.Navigation || !editingEnabled
+                    var navigatingWithTouch = !editingEnabled
                     var twoFinger = false
                     var previousPoints = listOf(first.position)
 
-                    if (editingEnabled && lastCell != null) {
-                        when (currentTool) {
-                            EditTool.Toggle -> applyEdit(EditTool.Toggle, lastCell!!, lastCell!!, strokeCells, currentRadius, currentState.limit)?.let { strokeCells = it; viewModel.intervene(it); wasDrawing = true }
-                            EditTool.Pencil, EditTool.Eraser -> applyEdit(currentTool, lastCell!!, lastCell!!, strokeCells, currentRadius, currentState.limit)?.let { strokeCells = it; viewModel.intervene(it); wasDrawing = true }
-                            else -> { shapeStarted = lastCell; preview = ShapePreview(lastCell!!, lastCell!!, currentTool); previewCells = previewCells(currentTool, lastCell!!, lastCell!!, currentRadius, currentState.limit) }
+                    if (editingEnabled && lastCell != null && currentTool != null) {
+                        when (currentTool!!) {
+                            EditTool.Toggle, EditTool.Pencil, EditTool.Eraser -> applyEdit(currentTool!!, lastCell, lastCell, strokeCells, currentRadius, currentState.limit)?.let { strokeCells = it; draftCells = it }
+                            EditTool.Segment, EditTool.Rectangle, EditTool.Circle -> { shapeStarted = lastCell; preview = ShapePreview(lastCell, lastCell, currentTool!!); previewCells = previewCells(currentTool!!, lastCell, lastCell, currentRadius, currentState.limit) }
                         }
                     }
 
@@ -146,9 +152,12 @@ fun LifeScreen(
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter(PointerInputChange::pressed).sortedBy { it.id.value }
                         if (pressed.isEmpty()) {
-                            if (!interruptedByPinch && shapeStarted != null && lastCell != null) {
-                                applyEdit(currentTool, shapeStarted!!, lastCell!!, currentState.cells, currentRadius, currentState.limit)?.let(viewModel::intervene)
+                            if (!interruptedByPinch) {
+                                val candidate = if (shapeStarted != null && lastCell != null && currentTool != null)
+                                    applyEdit(currentTool!!, shapeStarted, lastCell, originalCells, currentRadius, currentState.limit) else strokeCells
+                                if (candidate != null && candidate != originalCells) viewModel.intervene(candidate)
                             }
+                            draftCells = null
                             preview = null
                             previewCells = LiveCells.Empty
                             event.changes.forEach { it.consume() }
@@ -158,6 +167,8 @@ fun LifeScreen(
                             twoFinger = true
                             interruptedByPinch = true
                             navigatingWithTouch = true
+                            strokeCells = originalCells
+                            draftCells = null
                             shapeStarted = null
                             preview = null
                             previewCells = LiveCells.Empty
@@ -179,14 +190,11 @@ fun LifeScreen(
                         } else if (!interruptedByPinch && pressed.size == 1) {
                             val position = pressed[0].position
                             val cell = screenToCell(position, currentCamera, view)
-                            if (cell != null && lastCell != null && cell != lastCell) {
-                                when (currentTool) {
-                                    EditTool.Pencil, EditTool.Eraser -> applyEdit(currentTool, lastCell!!, cell, strokeCells, currentRadius, currentState.limit)?.let { strokeCells = it; viewModel.intervene(it); wasDrawing = true }
+                            if (cell != null && lastCell != null && cell != lastCell && currentTool != null) {
+                                when (currentTool!!) {
+                                    EditTool.Pencil, EditTool.Eraser -> applyEdit(currentTool!!, lastCell, cell, strokeCells, currentRadius, currentState.limit)?.let { strokeCells = it; draftCells = it }
                                     EditTool.Toggle -> Unit
-                                    else -> if (shapeStarted != null) {
-                                        preview = ShapePreview(shapeStarted!!, cell, currentTool)
-                                        previewCells = previewCells(currentTool, shapeStarted!!, cell, currentRadius, currentState.limit)
-                                    }
+                                    EditTool.Segment, EditTool.Rectangle, EditTool.Circle -> shapeStarted?.let { start -> preview = ShapePreview(start, cell, currentTool!!); previewCells = previewCells(currentTool!!, start, cell, currentRadius, currentState.limit) }
                                 }
                                 lastCell = cell
                             }
@@ -208,7 +216,7 @@ fun LifeScreen(
                 var y = (origin.y.toFloat() % step + step) % step
                 while (y < size.height) { drawLine(Color(0x332D5145), Offset(0f, y), Offset(size.width, y), 1f); y += step }
             }
-            val cells = state.cells
+            val cells = draftCells ?: state.cells
             if (camera.pixelsPerCell < 1.0) {
                 val occupiedPixels = HashSet<Long>()
                 cells.forEach { cx, cy -> if (bounds.contains(cx, cy)) {
@@ -225,6 +233,20 @@ fun LifeScreen(
             previewCells.forEach { cx, cy ->
                 val top = camera.worldToScreen(com.studiostefan.mathslabstudio.life.camera.WorldPoint(cx.toDouble(), cy.toDouble()), viewport)
                 drawRect(Color.White.copy(alpha = .58f), Offset(top.x.toFloat(), top.y.toFloat()), androidx.compose.ui.geometry.Size(cellPx.coerceAtLeast(2f), cellPx.coerceAtLeast(2f)))
+            }
+            val gridAlpha = when {
+                camera.pixelsPerCell >= 8.0 -> if (selectedTool != null && panelState.expanded && !state.isRunning) .58f else .43f
+                camera.pixelsPerCell >= 4.0 -> .30f
+                camera.pixelsPerCell >= 1.0 -> ((camera.pixelsPerCell - 1.0) / 3.0 * .22).toFloat()
+                else -> 0f
+            }
+            if (gridAlpha > 0f) {
+                val step = camera.pixelsPerCell.toFloat().coerceAtLeast(1f)
+                val origin = camera.worldToScreen(com.studiostefan.mathslabstudio.life.camera.WorldPoint(0.0, 0.0), viewport)
+                var x = (origin.x.toFloat() % step + step) % step
+                while (x < size.width) { drawLine(Color(0xFF8A9690).copy(alpha = gridAlpha), Offset(x, 0f), Offset(x, size.height), if (camera.pixelsPerCell >= 8) 1.2f else 1f); x += step }
+                var y = (origin.y.toFloat() % step + step) % step
+                while (y < size.height) { drawLine(Color(0xFF8A9690).copy(alpha = gridAlpha), Offset(0f, y), Offset(size.width, y), if (camera.pixelsPerCell >= 8) 1.2f else 1f); y += step }
             }
         }
 
@@ -249,83 +271,44 @@ fun LifeScreen(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(Modifier.fillMaxWidth().panel(ControlShape).padding(horizontal = 6.dp, vertical = 3.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                IconControl(if (state.isRunning) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (state.isRunning) "Pause" else "Lecture", if (state.isRunning) "Mettre en pause à la fin de la génération en cours" else "Démarrer la simulation", active = state.isRunning, onClick = { mode = InteractionMode.Navigation; toolsExpanded = false; viewModel.togglePlayback() })
+                IconControl(if (state.isRunning) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (state.isRunning) "Pause" else "Lecture", if (state.isRunning) "Mettre en pause à la fin de la génération en cours" else "Démarrer la simulation", active = state.isRunning, onClick = { if (!state.isRunning) panelState = panelState.closeForPlayback(); viewModel.togglePlayback() })
                 IconControl(Icons.Filled.SkipNext, "Pas à pas", "Calculer une génération", enabled = !state.isRunning, onClick = viewModel::step)
                 IconControl(Icons.Filled.Replay, "Réinitialiser", "Restaurer la configuration initiale", enabled = !state.isRunning, onClick = viewModel::reset)
                 Box {
-                    MenuControl("${state.speed} gén/s", "Choisir la vitesse", "Vitesse : ${state.speed} générations par seconde") { speedExpanded = true }
+                    MenuControl("${state.speed} g/s", "Choisir la vitesse", "Vitesse : ${state.speed} générations par seconde") { speedExpanded = true }
                     DropdownMenu(speedExpanded, { speedExpanded = false }) {
-                        listOf(1, 5, 10, 20, 30, 60).forEach { speed -> DropdownMenuItem(text = { Text("$speed gén/s") }, onClick = { speedExpanded = false; viewModel.setSpeed(speed) }) }
+                        listOf(1, 5, 10, 20, 30, 60).forEach { speed -> DropdownMenuItem(text = { Text("$speed g/s") }, onClick = { speedExpanded = false; viewModel.setSpeed(speed) }) }
                     }
                 }
             }
             Row(Modifier.fillMaxWidth().panel(ControlShape).padding(horizontal = 6.dp, vertical = 3.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 IconControl(Icons.Filled.ZoomOut, "Zoom arrière", "Réduire le niveau de zoom") { viewModel.zoomBy(.7, ScreenPoint(viewport.width / 2, viewport.height / 2), viewport) }
+                Text("×${formatZoom(camera.pixelsPerCell)}", color = Neutral.copy(alpha = .6f), fontSize = 8.sp, maxLines = 1)
                 IconControl(Icons.Filled.ZoomIn, "Zoom avant", "Augmenter le niveau de zoom") { viewModel.zoomBy(1.4, ScreenPoint(viewport.width / 2, viewport.height / 2), viewport) }
+                Spacer(Modifier.width(1.dp).height(22.dp).background(Neutral.copy(alpha = .2f)))
                 IconControl(Icons.Filled.FitScreen, "Ajuster à la population", "Cadrer les cellules vivantes", enabled = !state.cells.isEmpty) { viewModel.fitPopulation(viewport) }
                 IconControl(Icons.Filled.CenterFocusStrong, "Retour à l’origine", "Centrer sur l’origine sans changer le zoom") { viewModel.centerOnOrigin() }
                 IconControl(Icons.Filled.Home, "Vue initiale", "Restaurer le cadrage initial") { viewModel.restoreInitialView() }
-            }
-            Row(Modifier.fillMaxWidth().panel(ControlShape).padding(horizontal = 6.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                MenuControl(if (mode == InteractionMode.Edition) "Édition" else "Navigation", "Changer le mode d’interaction", "En mode édition, un doigt modifie l’univers; en mode navigation, un doigt déplace la caméra", enabled = !state.isRunning, modifier = Modifier.weight(1f)) {
-                    mode = if (mode == InteractionMode.Edition) InteractionMode.Navigation else InteractionMode.Edition
-                    toolsExpanded = mode == InteractionMode.Edition
-                }
-                MenuControl("Favoris", "Ouvrir les favoris", "Rechercher, trier et gérer les favoris", modifier = Modifier.weight(1f)) { showFavorites = true }
-                Box(Modifier.weight(1f)) {
-                    MenuControl("Nouveau", "Créer une expérience", "Créer un univers vide ou un peuplement aléatoire") { showNewMenu = true }
-                    DropdownMenu(showNewMenu, { showNewMenu = false }) {
-                        DropdownMenuItem(text = { Text("Univers vide") }, onClick = {
-                            showNewMenu = false
-                            requestReplacement(state, "Créer un univers vide", { scope.launch { viewModel.newExperience(LiveCells.Empty) } }, ::showReplacement)
-                        })
-                        DropdownMenuItem(text = { Text("Peuplement aléatoire…") }, onClick = { showNewMenu = false; showRandomDialog = true })
-                    }
-                }
-            }
-
-            if (mode == InteractionMode.Edition && !state.isRunning && toolsExpanded) {
-                Column(Modifier.fillMaxWidth().panel(ControlShape).padding(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Outils d’édition", color = Neutral.copy(alpha = .6f), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                        IconControl(Icons.Filled.ExpandMore, "Masquer les outils", "Replier le panneau d’édition") { toolsExpanded = false }
-                    }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ToolControl(Icons.Filled.TouchApp, "Activer ou désactiver une cellule", selectedTool == EditTool.Toggle) { selectedTool = EditTool.Toggle }
-                        ToolControl(Icons.Filled.Brush, "Crayon", selectedTool == EditTool.Pencil) { selectedTool = EditTool.Pencil }
-                        ToolControl(Icons.Filled.CleaningServices, "Gomme", selectedTool == EditTool.Eraser) { selectedTool = EditTool.Eraser }
-                        ToolControl(Icons.Filled.LinearScale, "Segment", selectedTool == EditTool.Segment) { selectedTool = EditTool.Segment }
-                        ToolControl(Icons.Filled.CropSquare, "Rectangle creux", selectedTool == EditTool.Rectangle) { selectedTool = EditTool.Rectangle }
-                        ToolControl(Icons.Filled.Circle, "Cercle creux", selectedTool == EditTool.Circle) { selectedTool = EditTool.Circle }
-                    }
-                    if (selectedTool == EditTool.Pencil || selectedTool == EditTool.Eraser) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Rayon : $strokeRadius", color = Neutral.copy(alpha = .6f), fontSize = 13.sp)
-                            Slider(strokeRadius.toFloat(), onValueChange = { value ->
-                                val radius = value.toInt().coerceIn(1, 32)
-                                if (selectedTool == EditTool.Pencil) pencilRadius = radius else eraserRadius = radius
-                            }, onValueChangeFinished = {
-                                val radius = if (selectedTool == EditTool.Pencil) pencilRadius else eraserRadius
-                                viewModel.updatePreferences { if (selectedTool == EditTool.Pencil) it.copy(pencilRadius = radius) else it.copy(eraserRadius = radius) }
-                            }, valueRange = 1f..32f, modifier = Modifier.weight(1f))
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        MenuControl("Couleur", "Choisir la couleur des cellules", "La couleur ne modifie pas les données de simulation") { showColorPicker = true }
-                        MenuControl("Aléatoire", "Créer un peuplement aléatoire", "Choisir dimensions, densité et graine") { showRandomDialog = true }
-                        MenuControl("Tout effacer", "Effacer toute la population", "La configuration sera remplacée après confirmation", onClick = { confirmClear = true })
-                    }
-                }
-            } else if (mode == InteractionMode.Edition && !state.isRunning) {
-                Row(Modifier.fillMaxWidth().panel(ControlShape).padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Édition · ${toolLabel(selectedTool)}", color = Mint.copy(alpha = .6f), modifier = Modifier.weight(1f), fontSize = 12.sp)
-                    IconControl(Icons.Filled.ExpandLess, "Afficher les outils", "Déplier le panneau d’édition") { toolsExpanded = true }
-                }
             }
             state.error?.let { Text(it, color = Color(0xFFFF827A).copy(alpha = .8f), fontSize = 12.sp, modifier = Modifier.panel(RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) }
             gestureError?.let { Text(it, color = Color(0xFFFF827A).copy(alpha = .8f), fontSize = 12.sp, modifier = Modifier.panel(RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) }
             if (state.warning) Text("Attention : limite de population bientôt atteinte", color = Neutral.copy(alpha = .6f), fontSize = 12.sp, modifier = Modifier.panel(RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp))
         }
+
+        EditSidePanel(
+            modifier = Modifier.align(Alignment.CenterStart),
+            state = panelState,
+            color = livingColor,
+            undoEnabled = state.undoCount > 0,
+            pencilRadius = pencilRadius,
+            eraserRadius = eraserRadius,
+            onToggle = { val opening = !panelState.expanded; if (opening && state.isRunning) viewModel.togglePlayback(); panelState = panelState.togglePanel() },
+            onSelect = { panelState = panelState.select(it) },
+            onUndo = viewModel::undo,
+            onColor = { showColorPicker = true }, onRandom = { showRandomDialog = true }, onClear = { confirmClear = true }, onFavorites = { showFavorites = true },
+            onRadius = { tool, radius -> if (tool == EditTool.Pencil) pencilRadius = radius else eraserRadius = radius },
+            onRadiusCommit = { tool, radius -> viewModel.updatePreferences { if (tool == EditTool.Pencil) it.copy(pencilRadius = radius) else it.copy(eraserRadius = radius) } },
+        )
     }
 
     if (showRandomDialog) {
@@ -341,11 +324,10 @@ fun LifeScreen(
         confirmButton = { TextButton(onClick = { confirmReplacement = false; pendingReplacement?.invoke(); pendingReplacement = null }) { Text("Remplacer") } },
         dismissButton = { TextButton(onClick = { confirmReplacement = false; pendingReplacement = null }) { Text("Annuler") } },
     )
-    if (confirmClear) AlertDialog(
-        onDismissRequest = { confirmClear = false }, title = { Text("Effacer tout l’univers ?") },
-        text = { Text("La population et la configuration de départ seront remplacées par un univers vide.") },
-        confirmButton = { TextButton(onClick = { confirmClear = false; scope.launch { viewModel.newExperience(LiveCells.Empty) } }) { Text("Effacer") } },
-        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } },
+    if (confirmClear) ClearUniverseDialog(
+        onDismiss = { confirmClear = false },
+        onClearCurrent = { confirmClear = false; viewModel.clearCurrent() },
+        onNewExperience = { confirmClear = false; requestReplacement(state, "Créer une expérience vide", { scope.launch { viewModel.newExperience(LiveCells.Empty) } }, ::showReplacement) },
     )
     if (showFavoriteEditor) FavoriteEditorDialog(
         existing = editingFavorite,
@@ -392,19 +374,101 @@ private fun Counter(label: String, value: String) {
 }
 
 @Composable
+private fun EditSidePanel(
+    modifier: Modifier = Modifier,
+    state: EditPanelState, color: Color, undoEnabled: Boolean, pencilRadius: Int, eraserRadius: Int,
+    onToggle: () -> Unit, onSelect: (EditTool) -> Unit, onUndo: () -> Unit,
+    onColor: () -> Unit, onRandom: () -> Unit, onClear: () -> Unit, onFavorites: () -> Unit,
+    onRadius: (EditTool, Int) -> Unit, onRadiusCommit: (EditTool, Int) -> Unit,
+) {
+    Column(
+        modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars))
+            .padding(start = 4.dp).width(if (state.expanded) 64.dp else 48.dp)
+            .heightIn(max = 520.dp).panel(ControlShape).verticalScroll(rememberScrollState())
+            .pointerInput(state.expanded) { var total = 0f; detectHorizontalDragGestures(onHorizontalDrag = { _, amount -> total += amount }, onDragEnd = { if (kotlin.math.abs(total) > 24f) onToggle(); total = 0f }) }
+            .padding(3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        IconControl(if (state.expanded) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight, if (state.expanded) "Réduire le panneau" else "Ouvrir le panneau d’édition", "Ouvrir ou réduire les outils", onClick = onToggle)
+        if (state.expanded) {
+            ToolControl(Icons.Filled.TouchApp, "Cellule individuelle", state.selectedTool == EditTool.Toggle) { onSelect(EditTool.Toggle) }
+            ToolControl(Icons.Filled.Brush, "Crayon", state.selectedTool == EditTool.Pencil) { onSelect(EditTool.Pencil) }
+            if (state.selectedTool == EditTool.Pencil) RadiusControl("Rayon", pencilRadius, { onRadius(EditTool.Pencil, it) }, { onRadiusCommit(EditTool.Pencil, pencilRadius) })
+            ToolControl(Icons.Filled.CleaningServices, "Gomme", state.selectedTool == EditTool.Eraser) { onSelect(EditTool.Eraser) }
+            if (state.selectedTool == EditTool.Eraser) RadiusControl("Rayon", eraserRadius, { onRadius(EditTool.Eraser, it) }, { onRadiusCommit(EditTool.Eraser, eraserRadius) })
+            ToolControl(Icons.Filled.LinearScale, "Segment", state.selectedTool == EditTool.Segment) { onSelect(EditTool.Segment) }
+            ToolControl(Icons.Outlined.Square, "Rectangle creux", state.selectedTool == EditTool.Rectangle) { onSelect(EditTool.Rectangle) }
+            ToolControl(Icons.Outlined.Circle, "Cercle creux", state.selectedTool == EditTool.Circle) { onSelect(EditTool.Circle) }
+            HorizontalDivider(Modifier.padding(vertical = 3.dp), color = Neutral.copy(alpha = .18f))
+            IconControl(Icons.Filled.Undo, "Annuler la dernière intervention", "Annuler l’action complète", enabled = undoEnabled, onClick = onUndo)
+            HorizontalDivider(Modifier.padding(vertical = 3.dp), color = Neutral.copy(alpha = .18f))
+            PanelActionControl("Couleur des cellules", "Choisir la couleur actuelle des cellules", color, false, onColor)
+            PanelActionControl("Peuplement aléatoire", "Créer une population déterministe ou aléatoire", Neutral, true, onRandom)
+            IconControl(Icons.Outlined.Square, "Effacer l’univers", "Effacer la population ou créer une nouvelle expérience", onClick = onClear)
+            IconControl(Icons.Filled.FolderOpen, "Favoris", "Rechercher, charger et gérer les favoris", onClick = onFavorites)
+        }
+    }
+}
+
+@Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun IconControl(icon: ImageVector, description: String, tooltip: String, active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+private fun PanelActionControl(description: String, tooltip: String, color: Color, scatter: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    TooltipBox(positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(), tooltip = { PlainTooltip { Text(tooltip) } }, state = rememberTooltipState()) {
+        IconButton(onClick = onClick, modifier = Modifier.size(48.dp).clip(shape).background(ControlSurface).border(1.dp, Neutral.copy(alpha = .16f), shape).semantics { contentDescription = description }) {
+            Canvas(Modifier.size(23.dp)) {
+                val left = size.width * .18f; val top = size.height * .18f; val right = size.width * .82f; val bottom = size.height * .82f
+                if (scatter) {
+                    drawRect(color.copy(alpha = .6f), topLeft = Offset(left, top), size = androidx.compose.ui.geometry.Size(right - left, bottom - top), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f))
+                    listOf(.32f to .34f, .66f to .30f, .45f to .60f, .69f to .68f, .29f to .74f).forEach { (x, y) -> drawCircle(color.copy(alpha = .62f), size.minDimension * .07f, Offset(size.width * x, size.height * y)) }
+                } else drawRect(color.copy(alpha = .6f), topLeft = Offset(left, top), size = androidx.compose.ui.geometry.Size(right - left, bottom - top))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RadiusControl(label: String, radius: Int, onValue: (Int) -> Unit, onCommit: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("$label $radius", color = Muted, fontSize = 9.sp, maxLines = 1)
+        Slider(radius.toFloat(), { onValue(it.toInt().coerceIn(1, 32)) }, onValueChangeFinished = onCommit, valueRange = 1f..32f, modifier = Modifier.width(58.dp).height(34.dp))
+    }
+}
+
+@Composable
+private fun ClearUniverseDialog(onDismiss: () -> Unit, onClearCurrent: () -> Unit, onNewExperience: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Effacer l’univers") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = onClearCurrent, modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp), shape = RoundedCornerShape(14.dp)) {
+                Column { Text("Effacer la population courante"); Text("Conserver la génération et la configuration initiale.", color = Muted, fontSize = 12.sp) }
+            }
+            OutlinedButton(onClick = onNewExperience, modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp), shape = RoundedCornerShape(14.dp)) {
+                Column { Text("Nouvelle expérience"); Text("Repartir d’un univers vide à la génération 0.", color = Muted, fontSize = 12.sp) }
+            }
+        } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },
+    )
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun IconControl(icon: ImageVector, description: String, tooltip: String, active: Boolean = false, enabled: Boolean = true, tint: Color? = null, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
     TooltipBox(positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(), tooltip = { PlainTooltip { Text(tooltip) } }, state = rememberTooltipState()) {
         IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp).clip(shape).background(ControlSurface).border(1.dp, Neutral.copy(alpha = .16f), shape).semantics { contentDescription = description }) {
-            Icon(icon, null, tint = (if (active) Mint else Neutral).copy(alpha = if (enabled) .6f else .3f), modifier = Modifier.size(23.dp))
+            Icon(icon, null, tint = (tint ?: if (active) Mint else Neutral).copy(alpha = if (enabled) .6f else .3f), modifier = Modifier.size(23.dp))
         }
     }
 }
 
 @Composable
 private fun ToolControl(icon: ImageVector, description: String, selected: Boolean, onClick: () -> Unit) {
-    IconControl(icon, description, description, active = selected, onClick = onClick)
+    Box(Modifier.clip(RoundedCornerShape(12.dp)).background(if (selected) Mint.copy(alpha = .22f) else Color.Transparent)) {
+        IconControl(icon, description, if (selected) "$description sélectionné" else "Sélectionner $description", active = selected, onClick = onClick)
+    }
 }
 
 @Composable
@@ -545,6 +609,8 @@ private fun rgbToHsv(color: Color): FloatArray {
 
 private fun Modifier.panel(shape: RoundedCornerShape): Modifier = clip(shape).background(Overlay).border(1.dp, Neutral.copy(alpha = .12f), shape)
 private fun toolLabel(tool: EditTool) = when (tool) { EditTool.Toggle -> "Cellule"; EditTool.Pencil -> "Crayon"; EditTool.Eraser -> "Gomme"; EditTool.Segment -> "Segment"; EditTool.Rectangle -> "Rectangle"; EditTool.Circle -> "Cercle" }
+
+private fun formatZoom(value: Double): String = ((value * 100).toInt() / 100.0).toString().replace('.', ',')
 
 private fun midpoint(a: Offset, b: Offset) = Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
 private fun distance(a: Offset, b: Offset): Float { val dx = b.x - a.x; val dy = b.y - a.y; return sqrt(dx * dx + dy * dy) }

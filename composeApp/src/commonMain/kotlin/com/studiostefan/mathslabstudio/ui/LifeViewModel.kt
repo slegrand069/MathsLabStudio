@@ -76,6 +76,8 @@ class LifeViewModel(
     }
 
     fun intervene(cells: LiveCells) = scope.launch { controller.intervene(cells) }
+    fun clearCurrent() = scope.launch { controller.clearCurrent() }
+    fun undo() = scope.launch { controller.undo() }
 
     suspend fun createFavorite(draft: FavoriteDraft): FavoriteMetadata {
         val metadata = favoriteRepository.create(draft, simulation.value.initial.copyPackedCells())
