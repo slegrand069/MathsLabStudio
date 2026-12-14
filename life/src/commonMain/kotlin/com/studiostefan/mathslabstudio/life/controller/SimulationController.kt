@@ -1,5 +1,6 @@
 package com.studiostefan.mathslabstudio.life.controller
 
+import com.studiostefan.mathslabstudio.life.camera.WorldPoint
 import com.studiostefan.mathslabstudio.life.demo.DemoCatalog
 import com.studiostefan.mathslabstudio.life.demo.DemoPattern
 import com.studiostefan.mathslabstudio.life.demo.RandomPopulationParameters
@@ -7,13 +8,14 @@ import com.studiostefan.mathslabstudio.life.engine.LifeEngine
 import com.studiostefan.mathslabstudio.life.engine.OptimizedLifeEngine
 import com.studiostefan.mathslabstudio.life.engine.SimulationLimits
 import com.studiostefan.mathslabstudio.life.edit.UndoHistory
+import com.studiostefan.mathslabstudio.life.edit.UniverseEditor
 import com.studiostefan.mathslabstudio.life.model.LifeRule
 import com.studiostefan.mathslabstudio.life.model.LiveCells
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -52,6 +54,7 @@ class SimulationController(
         data class Load(val cells: LiveCells) : Command
         data class NewExperience(val cells: LiveCells, val random: RandomPopulationParameters?) : Command
         data class Intervene(val cells: LiveCells) : Command
+        data class InsertPattern(val pattern: LiveCells, val center: WorldPoint, val done: CompletableDeferred<Unit>) : Command
         data object ClearCurrent : Command
         data object Undo : Command
         data object Play : Command
@@ -84,6 +87,7 @@ class SimulationController(
                     is Command.Load -> { running = false; undoHistory.clear(); engine.reset(command.cells); mutable.value = SimulationState(command.cells, limit = mutable.value.limit, speed = mutable.value.speed) }
                     is Command.NewExperience -> { running = false; undoHistory.clear(); engine.reset(command.cells); mutable.value = SimulationState(command.cells, limit = mutable.value.limit, speed = mutable.value.speed, randomPopulation = command.random) }
                     is Command.Intervene -> applyIntervention(command.cells, running)
+                    is Command.InsertPattern -> insertPattern(command)
                     Command.ClearCurrent -> applyIntervention(LiveCells.Empty, running)
                     Command.Undo -> undo(running)
                 }
@@ -101,6 +105,10 @@ class SimulationController(
                             is Command.Load -> { running = false; undoHistory.clear(); engine.reset(commandDue.cells); mutable.value = SimulationState(commandDue.cells, limit = mutable.value.limit, speed = mutable.value.speed) }
                             is Command.NewExperience -> { running = false; undoHistory.clear(); engine.reset(commandDue.cells); mutable.value = SimulationState(commandDue.cells, limit = mutable.value.limit, speed = mutable.value.speed, randomPopulation = commandDue.random) }
                             is Command.Intervene -> applyIntervention(commandDue.cells, true)
+                            is Command.InsertPattern -> {
+                                running = false
+                                insertPattern(commandDue)
+                            }
                             Command.ClearCurrent -> mutable.value = mutable.value.copy(error = "Mettez la simulation en pause pour modifier les cellules")
                             Command.Undo -> mutable.value = mutable.value.copy(error = "Mettez la simulation en pause pour annuler une intervention")
                         }
@@ -119,6 +127,15 @@ class SimulationController(
         require(cells.size <= mutable.value.limit) { "La population dépasse la limite sélectionnée" }
         send(Command.Intervene(cells))
     }
+    suspend fun insertPattern(pattern: LiveCells, center: WorldPoint) {
+        val done = CompletableDeferred<Unit>(actor)
+        try {
+            send(Command.InsertPattern(pattern, center, done))
+            done.await()
+        } finally {
+            done.cancel()
+        }
+    }
     suspend fun clearCurrent() = send(Command.ClearCurrent)
     suspend fun undo() = send(Command.Undo)
     suspend fun play() = send(Command.Play)
@@ -133,6 +150,21 @@ class SimulationController(
         commands.cancel()
     }
     private suspend fun send(command: Command) { commands.send(command) }
+
+    private suspend fun insertPattern(command: Command.InsertPattern) {
+        val before = mutable.value.copy(isRunning = false, error = null)
+        mutable.value = before
+        try {
+            val cells = withContext(worker) {
+                UniverseEditor.insertPattern(before.cells, command.pattern, command.center, before.limit)
+            }
+            applyIntervention(cells, running = false)
+        } catch (failure: IllegalArgumentException) {
+            mutable.value = before.copy(error = failure.message ?: "Insertion impossible")
+        } finally {
+            command.done.complete(Unit)
+        }
+    }
 
     private suspend fun applyIntervention(cells: LiveCells, running: Boolean) {
         val before = mutable.value

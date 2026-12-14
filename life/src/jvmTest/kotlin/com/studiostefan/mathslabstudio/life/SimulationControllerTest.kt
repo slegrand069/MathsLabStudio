@@ -1,5 +1,6 @@
 package com.studiostefan.mathslabstudio.life
 
+import com.studiostefan.mathslabstudio.life.camera.WorldPoint
 import com.studiostefan.mathslabstudio.life.controller.SimulationController
 import com.studiostefan.mathslabstudio.life.demo.DemoCatalog
 import com.studiostefan.mathslabstudio.life.demo.DemoPattern
@@ -14,6 +15,36 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class SimulationControllerTest {
+    @Test fun insertionsPausePlaybackUseTheLatestPopulationAndSupportUndo() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val controller = SimulationController(LiveCells.Empty, scope = scope)
+        val pattern = DemoCatalog.create(DemoPattern.Blinker)
+        try {
+            controller.insertPattern(pattern, WorldPoint(0.5, 0.5))
+            assertEquals(pattern, controller.state.value.initial)
+            assertFalse(controller.state.value.isRunning)
+
+            controller.setSpeed(1)
+            controller.play()
+            withTimeout(3_000) { controller.state.first { it.isRunning } }
+            controller.insertPattern(pattern, WorldPoint(-500.5, 800.5))
+            controller.insertPattern(pattern, WorldPoint(500.5, -800.5))
+            assertFalse(controller.state.value.isRunning)
+            assertEquals(0L, controller.state.value.generation)
+            assertEquals(9, controller.state.value.cells.size)
+            assertTrue(controller.state.value.cells.contains(-501, 800))
+            assertTrue(controller.state.value.cells.contains(501, -801))
+
+            controller.undo()
+            withTimeout(3_000) { controller.state.first { it.cells.size == 6 } }
+            assertFalse(controller.state.value.isRunning)
+            controller.setSpeed(60)
+            controller.play()
+            val advanced = withTimeout(3_000) { controller.state.first { it.generation > 0L } }
+            assertTrue(advanced.generation > 0L)
+        } finally { controller.close(); scope.cancel() }
+    }
+
     @Test fun closingSuspendedActorDoesNotReportClosedChannelAsUncaughtFailure() = runBlocking {
         val uncaught = AtomicReference<Throwable?>(null)
         val handler = CoroutineExceptionHandler { _, failure -> uncaught.compareAndSet(null, failure) }

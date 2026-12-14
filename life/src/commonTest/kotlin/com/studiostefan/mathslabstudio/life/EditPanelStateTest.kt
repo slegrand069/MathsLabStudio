@@ -17,12 +17,12 @@ class EditPanelStateTest {
         assertEquals(EditTool.Eraser, selected.select(EditTool.Eraser).selectedTool)
     }
 
-    @Test fun collapsedRunningOrInsufficientZoomUsesNavigation() {
-        assertFalse(EditPanelState().usesToolWhilePaused(false, 10.0))
+    @Test fun onlyAnActiveToolInPauseUsesEditing() {
+        assertFalse(EditPanelState().usesToolWhilePaused(false))
+        assertFalse(EditPanelState(expanded = true).usesToolWhilePaused(false))
         val pencil = EditPanelState().togglePanel().select(EditTool.Pencil)
-        assertTrue(pencil.usesToolWhilePaused(false, 8.0))
-        assertFalse(pencil.usesToolWhilePaused(true, 10.0))
-        assertFalse(pencil.usesToolWhilePaused(false, 7.99))
+        assertTrue(pencil.usesToolWhilePaused(false))
+        assertFalse(pencil.usesToolWhilePaused(true))
         assertEquals(null, pencil.togglePanel().selectedTool)
     }
 }

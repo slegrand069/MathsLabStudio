@@ -1,5 +1,6 @@
 package com.studiostefan.mathslabstudio.life.camera
 
+import com.studiostefan.mathslabstudio.life.model.CellCoordinate
 import com.studiostefan.mathslabstudio.life.model.LiveCells
 import kotlin.math.floor
 import kotlin.math.max
@@ -20,6 +21,15 @@ data class Camera(val centerX: Double = 0.0, val centerY: Double = 0.0, val pixe
         (point.x - viewport.width / 2.0) / pixelsPerCell + centerX,
         (point.y - viewport.height / 2.0) / pixelsPerCell + centerY,
     )
+    fun screenToCell(point: ScreenPoint, viewport: Viewport): CellCoordinate? {
+        val world = screenToWorld(point, viewport)
+        // A cell occupies [x, x + 1) × [y, y + 1), including below one pixel per cell.
+        val x = floor(world.x)
+        val y = floor(world.y)
+        val coordinates = Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble()
+        if (x !in coordinates || y !in coordinates) return null
+        return CellCoordinate(x.toInt(), y.toInt())
+    }
     fun panPixels(dx: Double, dy: Double) = copy(centerX = centerX - dx / pixelsPerCell, centerY = centerY - dy / pixelsPerCell)
     fun zoomAt(factor: Double, anchor: ScreenPoint, viewport: Viewport): Camera {
         require(factor.isFinite() && factor > 0)

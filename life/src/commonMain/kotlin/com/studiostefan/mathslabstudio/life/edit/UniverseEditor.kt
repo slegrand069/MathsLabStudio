@@ -1,16 +1,48 @@
 package com.studiostefan.mathslabstudio.life.edit
 
+import com.studiostefan.mathslabstudio.life.camera.WorldPoint
+import com.studiostefan.mathslabstudio.life.engine.LongHashSet
 import com.studiostefan.mathslabstudio.life.model.CellCoordinate
 import com.studiostefan.mathslabstudio.life.model.CellCoordinates
 import com.studiostefan.mathslabstudio.life.model.LiveCells
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 enum class EditTool { Toggle, Pencil, Eraser, Segment, Rectangle, Circle }
 
 /** Stateless, bounded editing algorithms shared by UI and tests. */
 object UniverseEditor {
+    fun insertPattern(source: LiveCells, pattern: LiveCells, center: WorldPoint, populationLimit: Int): LiveCells {
+        if (pattern.isEmpty) return source
+        require(pattern.size <= populationLimit) { "Cette insertion dépasserait la limite de population" }
+
+        var minX = Int.MAX_VALUE
+        var minY = Int.MAX_VALUE
+        var maxX = Int.MIN_VALUE
+        var maxY = Int.MIN_VALUE
+        pattern.forEach { x, y ->
+            minX = minOf(minX, x)
+            minY = minOf(minY, y)
+            maxX = maxOf(maxX, x)
+            maxY = maxOf(maxY, y)
+        }
+        // Coordinates mark the top-left corner of each cell, so include the far cell's width.
+        val dx = (center.x - (minX.toDouble() + maxX + 1.0) / 2.0).roundToLong()
+        val dy = (center.y - (minY.toDouble() + maxY + 1.0) / 2.0).roundToLong()
+        require(dx in (Int.MIN_VALUE.toLong() - minX)..(Int.MAX_VALUE.toLong() - maxX) &&
+            dy in (Int.MIN_VALUE.toLong() - minY)..(Int.MAX_VALUE.toLong() - maxY)) { "Coordonnée hors limites" }
+
+        val cells = LongHashSet((source.size + pattern.size).coerceAtMost(populationLimit))
+        source.forEachPacked(cells::add)
+        pattern.forEach { x, y ->
+            cells.add(CellCoordinates.pack((x + dx).toInt(), (y + dy).toInt()))
+            require(cells.size <= populationLimit) { "Cette insertion dépasserait la limite de population" }
+        }
+        return if (cells.size == source.size) source else LiveCells.fromUniquePacked(cells.toLongArray())
+    }
+
     fun apply(
         source: LiveCells,
         tool: EditTool,

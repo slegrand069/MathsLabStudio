@@ -96,6 +96,7 @@ fun LifeScreen(
     var showFavoriteEditor by remember { mutableStateOf(false) }
     var editingFavorite by remember { mutableStateOf<FavoriteMetadata?>(null) }
     var showFavorites by remember { mutableStateOf(false) }
+    var insertingFavorite by remember { mutableStateOf(false) }
     var showColorPicker by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var pendingReplacement by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -117,7 +118,6 @@ fun LifeScreen(
     val currentPanelState by rememberUpdatedState(panelState)
     val currentTool by rememberUpdatedState(selectedTool)
     val currentRadius by rememberUpdatedState(strokeRadius)
-    val currentViewport by rememberUpdatedState(viewport)
 
     LaunchedEffect(panelState, state.isRunning) {
         if (!panelState.expanded || selectedTool == null || state.isRunning) { draftCells = null; preview = null; previewCells = LiveCells.Empty }
@@ -125,7 +125,7 @@ fun LifeScreen(
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Canvas(
-            Modifier.fillMaxSize().pointerInput(panelState, state.isRunning, selectedTool, strokeRadius, camera.pixelsPerCell >= 8.0) {
+            Modifier.fillMaxSize().pointerInput(panelState, state.isRunning, selectedTool, strokeRadius) {
                 awaitEachGesture {
                     val first = awaitFirstDown(requireUnconsumed = false)
                     val view = Viewport(size.width.toDouble(), size.height.toDouble())
@@ -134,7 +134,7 @@ fun LifeScreen(
                     var lastCell = screenToCell(first.position, currentCamera, view)
                     val originalCells = currentState.cells
                     var strokeCells = originalCells
-                    val editingEnabled = currentPanelState.usesToolWhilePaused(currentState.isRunning, currentCamera.pixelsPerCell)
+                    val editingEnabled = currentPanelState.usesToolWhilePaused(currentState.isRunning)
                     var shapeStarted: CellCoordinate? = null
                     var interruptedByPinch = false
                     var navigatingWithTouch = !editingEnabled
@@ -183,7 +183,9 @@ fun LifeScreen(
                                 viewModel.panZoom((center.x - previousCenter.x).toDouble(), (center.y - previousCenter.y).toDouble(), zoom.toDouble(), ScreenPoint(center.x.toDouble(), center.y.toDouble()), view)
                             } else if (navigatingWithTouch && points.size == 1) {
                                 val position = points[0]
-                                viewModel.panZoom((position.x - lastPosition.x).toDouble(), (position.y - lastPosition.y).toDouble(), 1.0, ScreenPoint(position.x.toDouble(), position.y.toDouble()), view)
+                                if (previousPoints.size == 1) {
+                                    viewModel.panZoom((position.x - lastPosition.x).toDouble(), (position.y - lastPosition.y).toDouble(), 1.0, ScreenPoint(position.x.toDouble(), position.y.toDouble()), view)
+                                }
                             }
                             previousPoints = points
                             if (pressed.size == 1) lastPosition = pressed[0].position
@@ -349,10 +351,25 @@ fun LifeScreen(
     )
     if (showFavorites) FavoritesDialog(
         items = favoriteItems,
-        onDismiss = { showFavorites = false },
-        onLoad = { favorite ->
-            showFavorites = false
-            requestReplacement(state, "Charger « ${favorite.name} »", { scope.launch { runCatching { viewModel.loadFavorite(favorite) }.onFailure { gestureError = it.message ?: "Chargement impossible" } } }, ::showReplacement)
+        inserting = insertingFavorite,
+        onDismiss = { if (!insertingFavorite) showFavorites = false },
+        onInsert = { favorite ->
+            if (!insertingFavorite) {
+                insertingFavorite = true
+                gestureError = null
+                scope.launch {
+                    try {
+                        viewModel.insertFavorite(favorite.id)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        gestureError = failure.message ?: "Insertion impossible"
+                    } finally {
+                        insertingFavorite = false
+                        showFavorites = false
+                    }
+                }
+            }
         },
         onEdit = { editingFavorite = it; showFavoriteEditor = true; showFavorites = false },
         onDelete = { scope.launch { viewModel.deleteFavorite(it.id) } },
@@ -406,7 +423,7 @@ private fun EditSidePanel(
             PanelActionControl("Couleur des cellules", "Choisir la couleur actuelle des cellules", color, false, onColor)
             PanelActionControl("Peuplement aléatoire", "Créer une population déterministe ou aléatoire", Neutral, true, onRandom)
             IconControl(Icons.Outlined.Square, "Effacer l’univers", "Effacer la population ou créer une nouvelle expérience", onClick = onClear)
-            IconControl(Icons.Filled.FolderOpen, "Favoris", "Rechercher, charger et gérer les favoris", onClick = onFavorites)
+            IconControl(Icons.Filled.FolderOpen, "Favoris", "Rechercher, insérer et gérer les favoris", onClick = onFavorites)
         }
     }
 }
@@ -535,7 +552,14 @@ private fun FavoriteEditorDialog(existing: FavoriteMetadata?, initialPopulationC
 }
 
 @Composable
-private fun FavoritesDialog(items: List<FavoriteMetadata>, onDismiss: () -> Unit, onLoad: (FavoriteMetadata) -> Unit, onEdit: (FavoriteMetadata) -> Unit, onDelete: (FavoriteMetadata) -> Unit) {
+private fun FavoritesDialog(
+    items: List<FavoriteMetadata>,
+    inserting: Boolean,
+    onDismiss: () -> Unit,
+    onInsert: (FavoriteMetadata) -> Unit,
+    onEdit: (FavoriteMetadata) -> Unit,
+    onDelete: (FavoriteMetadata) -> Unit,
+) {
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf(FavoriteSort.Name) }
     var selectedForDelete by remember { mutableStateOf<FavoriteMetadata?>(null) }
@@ -560,9 +584,9 @@ private fun FavoritesDialog(items: List<FavoriteMetadata>, onDismiss: () -> Unit
                             if (favorite.description.isNotBlank()) Text(favorite.description, color = Muted, maxLines = 2, fontSize = 12.sp)
                             Text("${favorite.populationCount} cellules", color = Mint.copy(alpha = .7f), fontSize = 11.sp)
                         }
-                        IconControl(Icons.Filled.PlayArrow, "Charger ${favorite.name}", "Charger ce favori à Gen 0") { onLoad(favorite) }
-                        IconControl(Icons.Filled.Edit, "Modifier ${favorite.name}", "Renommer ou modifier sa description") { onEdit(favorite) }
-                        IconControl(Icons.Filled.Delete, "Supprimer ${favorite.name}", "Supprimer ce favori") { selectedForDelete = favorite }
+                        IconControl(Icons.Filled.Add, "Insérer ${favorite.name}", "Insérer au centre de la vue", enabled = !inserting) { onInsert(favorite) }
+                        IconControl(Icons.Filled.Edit, "Modifier ${favorite.name}", "Renommer ou modifier sa description", enabled = !inserting) { onEdit(favorite) }
+                        IconControl(Icons.Filled.Delete, "Supprimer ${favorite.name}", "Supprimer ce favori", enabled = !inserting) { selectedForDelete = favorite }
                     }
                 }
             }
@@ -615,11 +639,8 @@ private fun formatZoom(value: Double): String = ((value * 100).toInt() / 100.0).
 private fun midpoint(a: Offset, b: Offset) = Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
 private fun distance(a: Offset, b: Offset): Float { val dx = b.x - a.x; val dy = b.y - a.y; return sqrt(dx * dx + dy * dy) }
 
-private fun screenToCell(position: Offset, camera: Camera, viewport: Viewport): CellCoordinate? {
-    val world = camera.screenToWorld(ScreenPoint(position.x.toDouble(), position.y.toDouble()), viewport)
-    if (!world.x.isFinite() || !world.y.isFinite() || world.x < Int.MIN_VALUE || world.x >= Int.MAX_VALUE.toDouble() || world.y < Int.MIN_VALUE || world.y >= Int.MAX_VALUE.toDouble()) return null
-    return CellCoordinate(floor(world.x).toInt(), floor(world.y).toInt())
-}
+private fun screenToCell(position: Offset, camera: Camera, viewport: Viewport): CellCoordinate? =
+    camera.screenToCell(ScreenPoint(position.x.toDouble(), position.y.toDouble()), viewport)
 
 private fun previewCells(tool: EditTool, start: CellCoordinate, end: CellCoordinate, radius: Int, limit: Int): LiveCells = runCatching {
     UniverseEditor.apply(LiveCells.Empty, tool, start, end, radius, limit)

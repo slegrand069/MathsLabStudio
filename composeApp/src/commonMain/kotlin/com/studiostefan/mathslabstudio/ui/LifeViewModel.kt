@@ -3,6 +3,7 @@ package com.studiostefan.mathslabstudio.ui
 import com.studiostefan.mathslabstudio.life.camera.Camera
 import com.studiostefan.mathslabstudio.life.camera.ScreenPoint
 import com.studiostefan.mathslabstudio.life.camera.Viewport
+import com.studiostefan.mathslabstudio.life.camera.WorldPoint
 import com.studiostefan.mathslabstudio.life.controller.SimulationController
 import com.studiostefan.mathslabstudio.life.demo.RandomPopulationGenerator
 import com.studiostefan.mathslabstudio.life.demo.RandomPopulationParameters
@@ -17,7 +18,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,17 +85,10 @@ class LifeViewModel(
         return metadata
     }
 
-    suspend fun loadFavorite(metadata: FavoriteMetadata) {
-        val packed = favoriteRepository.population(metadata.id)
-        val cells = LiveCells.fromPacked(packed)
-        val random = metadata.randomWidth?.let { width ->
-            val height = metadata.randomHeight
-            val density = metadata.randomDensityPercent
-            val seed = metadata.randomSeed
-            val algorithm = metadata.randomAlgorithmVersion
-            if (height != null && density != null && seed != null && algorithm != null) RandomPopulationParameters(width, height, density, seed, algorithm) else null
-        }
-        newExperience(cells, random, Camera(metadata.cameraCenterX, metadata.cameraCenterY, metadata.cameraPixelsPerCell))
+    suspend fun insertFavorite(id: String) {
+        val camera = camera.value
+        val cells = withContext(Dispatchers.Default) { LiveCells.fromPacked(favoriteRepository.population(id)) }
+        controller.insertPattern(cells, WorldPoint(camera.centerX, camera.centerY))
     }
 
     suspend fun updateFavorite(metadata: FavoriteMetadata) {
