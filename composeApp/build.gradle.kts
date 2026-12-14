@@ -17,6 +17,7 @@ kotlin {
         commonMain.dependencies {
             implementation(project(":core"))
             implementation(project(":life"))
+            implementation(project(":langton"))
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.compose.runtime)

@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "MathsLabStudio"
-include(":composeApp", ":core", ":life")
+include(":composeApp", ":core", ":life", ":langton")

@@ -6,6 +6,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -18,8 +19,37 @@ import com.studiostefan.mathslabstudio.storage.JsonFilePreferenceStore
 import com.studiostefan.mathslabstudio.core.preferences.PreferencesRepository
 import com.studiostefan.mathslabstudio.core.preferences.VersionedPreferencesCodec
 import com.studiostefan.mathslabstudio.ui.LifePreferences
+import com.studiostefan.mathslabstudio.langton.readLangtonDocument
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val langton get() = (application as MathsLabApplication).langton
+
+    private val langtonImport = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val resolver = applicationContext.contentResolver
+            langton.importConfigurations {
+                withContext(Dispatchers.IO) {
+                    requireNotNull(resolver.openInputStream(uri)) { "Impossible d’ouvrir le fichier sélectionné." }
+                        .use(::readLangtonDocument)
+                }
+            }
+        }
+    }
+
+    private val langtonExport = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            val resolver = applicationContext.contentResolver
+            langton.exportConfigurations { text ->
+                withContext(Dispatchers.IO) {
+                    requireNotNull(resolver.openOutputStream(uri, "wt")) { "Impossible d’écrire le fichier sélectionné." }
+                        .use { it.write(text.encodeToByteArray()) }
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -38,8 +68,17 @@ class MainActivity : ComponentActivity() {
                 viewModel.onAction(AppNavigationAction.Back)
             }
             MathsLabTheme {
-                MathsLabApp(viewModel, favorites, preferences)
+                MathsLabApp(
+                    viewModel, favorites, preferences, langton,
+                    importLangton = { langtonImport.launch(arrayOf("*/*")) },
+                    exportLangton = { langtonExport.launch("configurations.langton.json") },
+                )
             }
         }
+    }
+
+    override fun onPause() {
+        langton.pause()
+        super.onPause()
     }
 }

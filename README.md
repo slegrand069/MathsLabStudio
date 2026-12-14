@@ -6,9 +6,10 @@ Socle applicatif ML00 du laboratoire MathsLabStudio. Les documents de référenc
 
 - `:composeApp` : application Android, activité, manifeste, UI Compose commune et navigation MVVM/UDF.
 - `:core` : contrats communs, préférences JSON versionnées et adaptateur Android de stockage local.
-- `:life` : module KMP réservé au moteur/contrôleur futur, sans logique du Jeu de la vie en ML00.
+- `:life` : moteur, contrôleur et géométrie du Jeu de la vie.
+- `:langton` : moteur, contrôleur et stockage de la Souris de Langton. Voir le [rapport LANG01](LANG01-Rapport.md) et le [format LangtonConfig V1.0](LangtonConfig-V1.0.md).
 
-Le projet déclare exactement ces trois modules. La configuration KMP et `com.android.application` sont réunies dans `:composeApp`; les bibliothèques KMP Android utilisent le plugin Android library. La cible livrable reste Android, sans cible d’application Windows.
+La configuration KMP et `com.android.application` sont réunies dans `:composeApp`. Les bibliothèques KMP Android utilisent le plugin Android library. La cible livrable est Android.
 
 ## Configuration
 

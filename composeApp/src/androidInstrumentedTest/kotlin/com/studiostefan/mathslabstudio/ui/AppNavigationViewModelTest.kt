@@ -10,7 +10,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AppNavigationViewModelTest {
     @Test
-    fun routesBothMenuActionsAndReturnsToHome() {
+    fun routesBothAutomataAndSettingsAndReturnsToHome() {
         val viewModel = AppNavigationViewModel()
         assertEquals(AppDestination.Home, viewModel.state.value.currentDestination)
         assertFalse(viewModel.state.value.canNavigateBack)
@@ -19,6 +19,10 @@ class AppNavigationViewModelTest {
         assertEquals(AppDestination.Life, viewModel.state.value.currentDestination)
         assertTrue(viewModel.state.value.canNavigateBack)
 
+        viewModel.onAction(AppNavigationAction.Back)
+        viewModel.onAction(AppNavigationAction.OpenLangton)
+        assertEquals(AppDestination.Langton, viewModel.state.value.currentDestination)
+        assertTrue(viewModel.state.value.canNavigateBack)
         viewModel.onAction(AppNavigationAction.Back)
         viewModel.onAction(AppNavigationAction.OpenSettings)
         assertEquals(AppDestination.Settings, viewModel.state.value.currentDestination)

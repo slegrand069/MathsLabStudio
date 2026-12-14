@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-enum class AppDestination { Home, Life, Settings }
+enum class AppDestination { Home, Life, Langton, Settings }
 
 data class AppNavigationState(val backStack: List<AppDestination> = listOf(AppDestination.Home)) {
     init { require(backStack.isNotEmpty()) }
@@ -16,6 +16,7 @@ data class AppNavigationState(val backStack: List<AppDestination> = listOf(AppDe
 
 sealed interface AppNavigationAction {
     data object OpenLife : AppNavigationAction
+    data object OpenLangton : AppNavigationAction
     data object OpenSettings : AppNavigationAction
     data object Back : AppNavigationAction
 }
@@ -29,6 +30,7 @@ class AppNavigationViewModel {
         mutableState.update { current ->
             when (action) {
                 AppNavigationAction.OpenLife -> current.push(AppDestination.Life)
+                AppNavigationAction.OpenLangton -> current.push(AppDestination.Langton)
                 AppNavigationAction.OpenSettings -> current.push(AppDestination.Settings)
                 AppNavigationAction.Back -> if (current.canNavigateBack) {
                     AppNavigationState(current.backStack.dropLast(1))

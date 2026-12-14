@@ -5,16 +5,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,22 +39,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.sin
+import com.studiostefan.mathslabstudio.langton.LangtonController
+import com.studiostefan.mathslabstudio.ui.langton.LangtonScreen
 
 @Composable
 fun MathsLabApp(
     viewModel: AppNavigationViewModel = remember { AppNavigationViewModel() },
     favorites: FavoriteRepository,
     preferences: PreferencesRepository<LifePreferences>,
+    langton: LangtonController,
+    importLangton: () -> Unit,
+    exportLangton: () -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
     when (state.currentDestination) {
         AppDestination.Home -> HomeScreen(
             onLife = { viewModel.onAction(AppNavigationAction.OpenLife) },
+            onLangton = { viewModel.onAction(AppNavigationAction.OpenLangton) },
             onSettings = { viewModel.onAction(AppNavigationAction.OpenSettings) },
         )
         AppDestination.Life -> LifeScreen(favorites, preferences) {
             viewModel.onAction(AppNavigationAction.Back)
         }
+        AppDestination.Langton -> LangtonScreen(
+            langton, onBack = { viewModel.onAction(AppNavigationAction.Back) },
+            onImport = importLangton, onExport = exportLangton,
+        )
         AppDestination.Settings -> PlaceholderScreen("Paramètres") {
             viewModel.onAction(AppNavigationAction.Back)
         }
@@ -58,27 +72,31 @@ fun MathsLabApp(
 }
 
 @Composable
-private fun HomeScreen(onLife: () -> Unit, onSettings: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 24.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(42.dp))
-            LineIcon(kind = 2, modifier = Modifier.size(72.dp))
-            Spacer(Modifier.height(16.dp))
-            Text("MathsLabStudio", color = MaterialTheme.colorScheme.onBackground, fontSize = 27.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(6.dp))
-            Text("Laboratoire de mathématiques", color = MaterialTheme.colorScheme.secondary, fontSize = 14.sp)
+private fun HomeScreen(onLife: () -> Unit, onLangton: () -> Unit, onSettings: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(Modifier.height(42.dp))
+                LineIcon(kind = 2, modifier = Modifier.size(72.dp))
+                Spacer(Modifier.height(16.dp))
+                Text("MathsLabStudio", color = MaterialTheme.colorScheme.onBackground, fontSize = 27.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
+                Text("Laboratoire de mathématiques", color = MaterialTheme.colorScheme.secondary, fontSize = 14.sp)
+            }
+            Column(Modifier.padding(vertical = 12.dp)) {
+                MenuEntry(title = "Jeu de la vie", iconKind = 0, onClick = onLife)
+                Spacer(Modifier.height(12.dp))
+                MenuEntry(title = "Souris de Langton", iconKind = 3, onClick = onLangton)
+                Spacer(Modifier.height(12.dp))
+                MenuEntry(title = "Paramètres", iconKind = 1, onClick = onSettings)
+            }
+            Text("V1.0.0", color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp)
         }
-        Column {
-            MenuEntry(title = "Jeu de la vie", iconKind = 0, onClick = onLife)
-            Spacer(Modifier.height(12.dp))
-            MenuEntry(title = "Paramètres", iconKind = 1, onClick = onSettings)
-        }
-        Text("V1.0.0", color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp)
     }
 }
 
@@ -121,6 +139,14 @@ private fun LineIcon(kind: Int, modifier: Modifier = Modifier) {
                 val end = Offset(center.x + cos(angle).toFloat() * size.minDimension * .44f, center.y + sin(angle).toFloat() * size.minDimension * .44f)
                 drawLine(mint, start, end, strokeWidth = stroke.width, cap = StrokeCap.Round)
             }
+        } else if (kind == 3) {
+            val start = Offset(size.width * .20f, size.height * .77f)
+            val elbow = Offset(size.width * .48f, start.y)
+            val tip = Offset(elbow.x, size.height * .15f)
+            drawLine(mint, start, elbow, stroke.width, StrokeCap.Round)
+            drawLine(mint, elbow, tip, stroke.width, StrokeCap.Round)
+            drawLine(mint, tip, Offset(size.width * .27f, size.height * .38f), stroke.width, StrokeCap.Round)
+            drawLine(mint, tip, Offset(size.width * .69f, size.height * .38f), stroke.width, StrokeCap.Round)
         } else {
             val center = Offset(size.width / 2f, size.height / 2f)
             val radius = size.minDimension * .29f
